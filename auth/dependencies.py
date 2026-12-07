@@ -42,7 +42,7 @@ logger = get_logger()
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", secrets.token_hex(32))
+SECRET_KEY = os.getenv("JWT_SECRET_KEY") or secrets.token_hex(32)
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_DAYS = 30
 
