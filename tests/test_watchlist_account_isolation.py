@@ -43,6 +43,7 @@ def account_api(isolated_db, monkeypatch):
                 )
 
     monkeypatch.setattr(watchlist_service, "_get_risk_list_hits", lambda codes: ([], None))
+    monkeypatch.setattr("services.a_share_industry_lookup.AShareIndustryLookup.lookup", lambda code: None)
     monkeypatch.setattr(watchlist_service, "_get_price_info", lambda *args: (17.0, 1.0, "fixture"))
     monkeypatch.setattr(
         watchlist_service, "_build_trend",
