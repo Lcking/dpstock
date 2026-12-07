@@ -1,6 +1,8 @@
 import os
 import sqlite3
 import asyncio
+import subprocess
+import sys
 from pathlib import Path
 
 from database.db_factory import DatabaseFactory
@@ -374,3 +376,24 @@ def test_accept_invite_records_pending_acceptance_and_rewards_after_first_analys
 
     assert acceptance_rows == [(inviter_id, invitee_id, invite_code)]
     assert reward_rows == [(inviter_id, invitee_id, invite_code)]
+
+
+def test_user_session_signing_uses_configured_key_or_safe_fallback():
+    check = """
+import os
+import re
+from auth.dependencies import SECRET_KEY
+
+configured = os.environ["JWT_SECRET_KEY"]
+if configured:
+    assert SECRET_KEY == configured
+else:
+    assert re.fullmatch(r"[0-9a-f]{64}", SECRET_KEY)
+"""
+    for configured in ("", "synthetic-signing-key-for-tests"):
+        subprocess.run(
+            [sys.executable, "-c", check],
+            env={**os.environ, "JWT_SECRET_KEY": configured},
+            check=True,
+            timeout=20,
+        )
