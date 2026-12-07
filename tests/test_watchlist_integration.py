@@ -224,37 +224,27 @@ def test_bind_prefers_existing_email_anchor_user_as_target(tmp_path):
     assert merged_user_id != device_b_user_id
 
 
-def test_watchlist_route_falls_back_to_single_bound_user_with_assets(tmp_path):
-    db_path = tmp_path / "watchlist_bound_fallback.db"
-    _setup_watchlist_db(db_path)
-    DatabaseFactory.initialize(str(db_path))
+def test_guest_watchlist_route_does_not_switch_to_bound_user(isolated_db):
+    from fastapi import FastAPI
+    from routes.watchlists import get_current_user, router
 
-    user_service = UserService(db_path=str(db_path))
-    bound_user_id = user_service.bind_email_identity(
-        anonymous_id="anon_bound_watch",
-        cookie_uid="cookie_bound_watch",
-        anchor_id="anchor_bound_watch",
-        email="bound-watch@example.com",
+    bound_id = UserService(db_path=str(isolated_db)).bind_email_identity(
+        anchor_id="fixture-anchor", email="fixture-watchlist@example.com",
     )
     watchlist_service.create_watchlist(
-        user_id=bound_user_id,
-        data=WatchlistCreate(name="正式观察"),
+        user_id=bound_id,
+        data=WatchlistCreate(name="Private list"),
     )
 
-    from routes.watchlists import _resolve_watchlist_user
-
-    resolved_user_id = _resolve_watchlist_user(
-        UserContext(
-            user_id="new_anonymous_without_assets",
-            identity_type="anonymous",
-            is_authenticated=False,
-        )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        user_id="guest-account", identity_type="anonymous",
     )
-
-    assert resolved_user_id == bound_user_id
-    lists = watchlist_service.get_user_watchlists(resolved_user_id)
-    assert lists[0].is_temporary is False
-    assert lists[0].trial_message is None
+    with TestClient(app) as client:
+        response = client.get("/api/watchlists")
+    assert response.status_code == 200
+    assert all(row["user_id"] == "guest-account" for row in response.json())
 
 
 # ============================================================================
@@ -457,6 +447,7 @@ class TestAPIEndpoints:
     def client(self, isolated_db):
         """Create test client"""
         from web_server import app
+        DatabaseFactory.initialize(str(isolated_db))
         return TestClient(app)
     
     def test_watchlists_api_list(self, client):
@@ -517,6 +508,7 @@ class TestEndToEndFlow:
     @pytest.fixture
     def client(self):
         from web_server import app
+        DatabaseFactory.initialize(str(isolated_db))
         return TestClient(app)
     
     def test_full_watchlist_workflow(self, client):

@@ -4,7 +4,7 @@ from services.stock_page_service import StockPageService
 from web_server import app
 
 
-def test_stock_landing_page_returns_server_rendered_html():
+def test_stock_landing_page_returns_server_rendered_html(seo_database):
     with TestClient(app) as client:
         response = client.get("/stock/600519")
 
@@ -42,7 +42,7 @@ def test_stock_landing_page_returns_server_rendered_html():
     assert '<div id="app"></div>' not in html
 
 
-def test_stock_landing_page_supports_more_hot_stocks():
+def test_stock_landing_page_supports_more_hot_stocks(seo_database):
     service = StockPageService()
     stocks = service.list_hot_stocks()
     codes = [stock.code for stock in stocks]
@@ -116,7 +116,7 @@ def test_sitemap_includes_stock_index_and_hot_stock_pages():
         assert "https://aguai.net/stock/600519" in body
 
 
-def test_stock_landing_page_lists_recent_articles(monkeypatch):
+def test_stock_landing_page_lists_recent_articles(monkeypatch, seo_database):
     async def fake_get_articles(self, limit=20, offset=0, keyword=None):
         assert limit == 5
         assert keyword == "600519"
@@ -151,7 +151,7 @@ def test_stock_landing_page_lists_recent_articles(monkeypatch):
     assert "评分 78" in html
 
 
-def test_stock_landing_page_faq_uses_ai_score_insights(monkeypatch):
+def test_stock_landing_page_faq_uses_ai_score_insights(monkeypatch, seo_database):
     ai_score = {
         "version": "1.0.0",
         "overall": {"score": 78, "label": "结构偏强", "confidence": 0.82, "degraded": False},
@@ -201,7 +201,7 @@ def test_stock_landing_page_faq_uses_ai_score_insights(monkeypatch):
     assert "最近一次 AI 诊断沉淀日期为 2026-06-15" in html
 
 
-def test_stock_landing_page_supports_stocks_with_archived_articles(monkeypatch):
+def test_stock_landing_page_supports_stocks_with_archived_articles(monkeypatch, seo_database):
     async def fake_get_articles(self, limit=20, offset=0, keyword=None):
         assert keyword == "300735"
         return [
@@ -237,7 +237,7 @@ def test_stock_landing_page_returns_404_for_unknown_stock():
     assert response.status_code == 404
 
 
-def test_llms_txt_is_dynamically_generated():
+def test_llms_txt_is_dynamically_generated(seo_database):
     with TestClient(app) as client:
         response = client.get("/llms.txt")
 
