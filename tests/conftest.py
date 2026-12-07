@@ -77,3 +77,19 @@ def isolated_db(tmp_path):
     apply_migrations(db_path, INTEGRATION_MIGRATIONS)
     DatabaseFactory.initialize(str(db_path))
     return db_path
+
+
+@pytest.fixture
+def seo_database(isolated_db, monkeypatch):
+    """Keep startup migrations, archive reads and SEO stats on the same test DB."""
+    from services.archive_service import ArchiveService
+
+    db_path = str(isolated_db)
+    initialize_archive = ArchiveService.__init__
+
+    def initialize_isolated_archive(self, db_path=db_path):
+        initialize_archive(self, db_path=db_path)
+
+    monkeypatch.setenv("DB_PATH", db_path)
+    monkeypatch.setattr(ArchiveService, "__init__", initialize_isolated_archive)
+    return isolated_db
