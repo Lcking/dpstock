@@ -21,6 +21,10 @@ from utils.logger import get_logger
 logger = get_logger()
 
 
+class WatchlistNotFoundError(LookupError):
+    """No watchlist exists for this caller and ID."""
+
+
 class WatchlistService:
     """
     自选股列表服务
@@ -50,44 +54,9 @@ class WatchlistService:
             row = cursor.fetchone()
         return row.get("user_id") if row else None
 
-    def get_watchlists_count(self, user_id: str) -> int:
-        if not user_id:
-            return 0
-        with self.db.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) AS c FROM watchlists WHERE user_id = ?", (user_id,))
-            row = cursor.fetchone()
-        if not row:
-            return 0
-        try:
-            return int(row["c"])
-        except Exception:
-            return int(row[0])
+    def is_watchlist_owner(self, watchlist_id: str, user_id: str) -> bool:
+        return bool(user_id) and self._get_watchlist_owner_id(watchlist_id) == user_id
 
-    def get_single_bound_user_id_with_watchlists(self) -> Optional[str]:
-        """Return the only email-bound user with watchlists, if exactly one exists."""
-        with self.db.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT DISTINCT u.user_id
-                FROM users u
-                JOIN watchlists w ON w.user_id = u.user_id
-                WHERE (u.email_verified = 1 OR u.primary_email IS NOT NULL)
-                  AND u.status = 'active'
-                ORDER BY u.created_at DESC
-                LIMIT 2
-                """
-            )
-            rows = cursor.fetchall()
-        if not rows or len(rows) != 1:
-            return None
-        row = rows[0]
-        try:
-            return row["user_id"]
-        except Exception:
-            return row[0]
-    
     # ========== CRUD ==========
     
     def create_watchlist(self, user_id: str, data: WatchlistCreate) -> Watchlist:
@@ -478,6 +447,8 @@ class WatchlistService:
         sort: str = "SCORE_DESC",
         filters: Optional[List[str]] = None,
         phase: str = "full",
+        *,
+        user_id: str,
     ) -> WatchlistSummaryResponse:
         """
         获取批量摘要 (核心接口)
@@ -485,16 +456,18 @@ class WatchlistService:
         PRD 强制: 必须批量返回，避免逐只触发 analysis 风暴
         phase=fast: 仅返回缓存命中 + 骨架行，用于首屏快速展示
         """
+        if not self.is_watchlist_owner(watchlist_id, user_id):
+            raise WatchlistNotFoundError()
+
         if asof is None:
             asof = datetime.now().strftime('%Y-%m-%d')
 
         self.dedupe_watchlist_items(watchlist_id)
 
         # 获取标的列表
-        item_records = self.get_watchlist_item_records(watchlist_id)
+        item_records = self.get_watchlist_item_records(watchlist_id, user_id=user_id)
         ts_codes = [record["ts_code"] for record in item_records]
-        owner_id = self._get_watchlist_owner_id(watchlist_id)
-        is_temporary, trial_message = self._get_watchlist_trial_state(owner_id) if owner_id else (False, None)
+        is_temporary, trial_message = self._get_watchlist_trial_state(user_id)
         
         if not ts_codes:
             return WatchlistSummaryResponse(
@@ -520,7 +493,11 @@ class WatchlistService:
             summaries = self._batch_generate_summaries_fast(ts_codes, asof, names_by_code)
         else:
             summaries = self._batch_generate_summaries(ts_codes, asof)
+        judgements = self._get_judgement_statuses(user_id, ts_codes)
+        # Cached objects are market-only. Attach account data to request-local copies.
+        summaries = [summary.model_copy(deep=True) for summary in summaries]
         for summary in summaries:
+            summary.judgement = judgements.get(summary.ts_code, JudgementSummary())
             summary.weight_pct = weights_by_code.get(summary.ts_code)
             self._apply_risk_list_flags(summary, risk_hits)
         filtered = self._apply_filters(summaries, filters or [])
@@ -544,18 +521,22 @@ class WatchlistService:
             trial_message=trial_message,
         )
 
-    def get_watchlist_item_records(self, watchlist_id: str) -> List[Dict[str, Any]]:
+    def get_watchlist_item_records(
+        self, watchlist_id: str, *, user_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        sql = """
+            SELECT ts_code, name, weight_pct
+            FROM watchlist_items
+            WHERE watchlist_id = ?
+        """
+        params = (watchlist_id,)
+        if user_id is not None:
+            sql += " AND EXISTS (SELECT 1 FROM watchlists WHERE id = ? AND user_id = ?)"
+            params += (watchlist_id, user_id)
+        sql += " ORDER BY added_at DESC"
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT ts_code, name, weight_pct
-                FROM watchlist_items
-                WHERE watchlist_id = ?
-                ORDER BY added_at DESC
-                """,
-                (watchlist_id,),
-            )
+            cursor.execute(sql, params)
             rows = cursor.fetchall()
         records = []
         seen_codes = set()
@@ -774,9 +755,6 @@ class WatchlistService:
         # 构建 Events
         events = self._build_events_summary(events_data)
         
-        # 构建 Judgement (从判断记录)
-        judgement = self._get_judgement_status(ts_code)
-        
         # 获取价格信息
         price, change_pct, name = self._get_price_info(ts_code, asof)
         
@@ -791,7 +769,7 @@ class WatchlistService:
             capital_flow=capital_flow,
             risk=risk,
             events=events,
-            judgement=judgement
+            judgement=JudgementSummary(),
         )
         
         # Store in cache
@@ -971,44 +949,49 @@ class WatchlistService:
             available=True
         )
     
-    def _get_judgement_status(self, ts_code: str) -> JudgementSummary:
-        """获取判断状态"""
-        # 从判断记录中查询活跃判断
+    def _get_judgement_statuses(
+        self, user_id: str, ts_codes: List[str],
+    ) -> Dict[str, JudgementSummary]:
+        """Read only this caller's active judgments, outside the shared market cache."""
+        if not user_id or not ts_codes:
+            return {}
+        summaries: Dict[str, JudgementSummary] = {}
         try:
             with self.db.get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT candidate, validation_date, status
-                    FROM judgments
-                    WHERE stock_code = ? AND status IN ('active', 'pending')
-                    ORDER BY created_at DESC
-                    LIMIT 1
-                """, (ts_code,))
-                row = cursor.fetchone()
-            
-            if row:
-                validation_date = row.get('validation_date')
-                days_left = None
-                if validation_date:
-                    try:
-                        val_dt = datetime.fromisoformat(validation_date.replace('Z', '+00:00'))
-                        days_left = (val_dt - datetime.now()).days
-                        if days_left < 0:
-                            days_left = 0
-                    except:
-                        pass
-                
-                return JudgementSummary(
-                    has_active=True,
-                    candidate=row.get('candidate'),
-                    validation_period_days=7,  # 默认7天
-                    days_left=days_left
-                )
+                # Bound each IN clause to stay below SQLite's parameter limit.
+                for start in range(0, len(ts_codes), 500):
+                    codes = ts_codes[start:start + 500]
+                    placeholders = ", ".join("?" for _ in codes)
+                    cursor.execute(f"""
+                        SELECT stock_code, candidate, validation_date
+                        FROM judgments
+                        WHERE user_id = ? AND stock_code IN ({placeholders})
+                          AND status IN ('active', 'pending')
+                        ORDER BY created_at DESC, id DESC
+                    """, (user_id, *codes))
+                    for row in cursor:
+                        code = row["stock_code"]
+                        if code in summaries:
+                            continue
+                        days_left = None
+                        if row["validation_date"]:
+                            try:
+                                val_dt = datetime.fromisoformat(row["validation_date"].replace("Z", "+00:00"))
+                                days_left = max(0, (val_dt - datetime.now(val_dt.tzinfo)).days)
+                            except (TypeError, ValueError):
+                                pass
+                        summaries[code] = JudgementSummary(
+                            has_active=True,
+                            candidate=row["candidate"] if row["candidate"] in {"A", "B", "C"} else None,
+                            validation_period_days=7,
+                            days_left=days_left,
+                        )
         except Exception as e:
-            logger.debug(f"Error getting judgement status for {ts_code}: {e}")
-        
-        return JudgementSummary(has_active=False)
-    
+            logger.debug(f"Error getting watchlist judgement statuses: {e}")
+            return {}
+        return summaries
+
     def _get_price_info(self, ts_code: str, asof: str):
         """获取价格信息及股票名称"""
         try:
