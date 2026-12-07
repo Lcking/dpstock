@@ -20,6 +20,7 @@ services:
       - JUMDATA_APP_CODE=${JUMDATA_APP_CODE}
       - ANNOUNCEMENT_TEXT=${ANNOUNCEMENT_TEXT}
       - LOGIN_PASSWORD=${LOGIN_PASSWORD}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
       # 管理后台 /admin：与站内用户 JWT 独立，见 auth/admin_auth.py
       - ADMIN_USERNAME=${ADMIN_USERNAME}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
