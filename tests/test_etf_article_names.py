@@ -148,7 +148,7 @@ def test_resolve_stock_page_info_uses_fallback_when_lookup_missing():
     assert market == "ETF"
 
 
-def test_stock_page_from_archived_etf_article(monkeypatch):
+def test_stock_page_from_archived_etf_article(monkeypatch, isolated_db):
     from fastapi.testclient import TestClient
     from web_server import app
 
